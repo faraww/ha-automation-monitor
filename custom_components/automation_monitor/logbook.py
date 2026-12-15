@@ -35,7 +35,11 @@ from .const import (
     EVENT_FAILURE_RESOLVED,
     EVENT_LINKED_ENTITY_AVAILABLE,
     EVENT_LINKED_ENTITY_UNAVAILABLE,
+    REASON_MONITORING_PAUSED,
 )
+
+_PAUSED_MESSAGE = "no longer monitored for now (conditional monitoring paused)"
+
 
 
 @callback
@@ -61,7 +65,11 @@ def async_describe_events(
         data = event.data
         return {
             LOGBOOK_ENTRY_NAME: data.get(ATTR_NAME),
-            LOGBOOK_ENTRY_MESSAGE: "recovered",
+            LOGBOOK_ENTRY_MESSAGE: (
+                _PAUSED_MESSAGE
+                if data.get("reason") == REASON_MONITORING_PAUSED
+                else "recovered"
+            ),
             LOGBOOK_ENTRY_ENTITY_ID: data.get(ATTR_ENTITY_ID),
         }
 
@@ -85,7 +93,11 @@ def async_describe_events(
         data = event.data
         return {
             LOGBOOK_ENTRY_NAME: data.get(ATTR_NAME),
-            LOGBOOK_ENTRY_MESSAGE: "became available again",
+            LOGBOOK_ENTRY_MESSAGE: (
+                _PAUSED_MESSAGE
+                if data.get("reason") == REASON_MONITORING_PAUSED
+                else "became available again"
+            ),
             LOGBOOK_ENTRY_ENTITY_ID: data.get(ATTR_ENTITY_ID),
         }
 

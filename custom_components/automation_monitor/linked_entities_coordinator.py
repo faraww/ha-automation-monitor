@@ -78,6 +78,7 @@ from .labels import (
     condition_states,
     entity_has_excluded_label,
     entity_suppressed_by_conditions,
+    paused_label_names,
 )
 from .linked_entities import (
     UNAVAILABLE_LIKE_STATES,
@@ -491,6 +492,19 @@ class LinkedEntitiesCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
         # updates) fire for a plain state change.
         self._automation_toggle_unsub: CALLBACK_TYPE | None = None
         self._unsubs: list[CALLBACK_TYPE] = []
+        # Entities most recently dropped from `.data` because monitoring
+        # of them (or of every source referencing them) got paused by a
+        # conditional label, not because they came back - see
+        # AutomationMonitorCoordinator.paused_keys, same purpose.
+        self.paused_ids: set[str] = set()
+
+    @property
+    def paused_labels(self) -> list[str]:
+        """Names of the conditional labels currently not monitored -
+        the sensor's `paused_labels` attribute. No grace period here (see
+        CONF_CONDITION_GRACE_MINUTES): the unavailable threshold, counted
+        from the resume, already plays that role for this sensor."""
+        return paused_label_names(self.hass, self._conditional_labels)
 
     @property
     def _threshold_minutes(self) -> int:
@@ -620,12 +634,19 @@ class LinkedEntitiesCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
 
         # Dropped from the map (their automation/script was deleted or no
         # longer references them): stop tracking, unflag if flagged.
-        changed = False
+        # A rebuild caused by a condition change (resumed_at set) always
+        # notifies listeners, so the sensor's `paused_labels` follows the
+        # condition even when no flagged entity is affected.
+        changed = resumed_at is not None
         for entity_id in old_tracked - new_tracked:
             self._cancel_timer(entity_id)
             if entity_id in self.data:
                 del self.data[entity_id]
                 changed = True
+                if resumed_at is not None:
+                    # Dropped by the condition change itself - paused,
+                    # not recovered (see paused_ids).
+                    self.paused_ids.add(entity_id)
 
         # Still in the map: refresh referenced_by in place if flagged (a
         # second automation may now also reference it, or vice versa).

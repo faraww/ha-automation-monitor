@@ -13,11 +13,15 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+)
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .classification import SCRIPT_EXECUTION_FINISHED, is_execution_failure
-from .conditions import condition_entities
+from .conditions import condition_entities, grace_ends_at
 from .const import (
     CONF_CONDITION_GRACE_MINUTES,
     CONF_CONDITIONAL_LABELS,
@@ -37,7 +41,12 @@ from .const import (
     EVENT_AUTOMATION_TRIGGERED,
     SCOPE_FAILED_AUTOMATIONS,
 )
-from .labels import entity_has_excluded_label, entity_suppressed_by_conditions
+from .labels import (
+    condition_states,
+    entity_has_excluded_label,
+    entity_suppressed_by_conditions,
+    paused_label_names,
+)
 from .trigger_fingerprint import trigger_fingerprint
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,6 +88,13 @@ class AutomationMonitorCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
         self._entry = entry
         self._remove_listener: Any = None
         self._remove_condition_listener: Any = None
+        self._cancel_grace_refresh: Any = None
+        # `.data` keys most recently dropped because their automation's
+        # monitoring got paused (conditional label unmet), not because
+        # the failure was fixed - read (and consumed) by __init__.py's
+        # Logbook event firing, so the Logbook says "monitoring paused"
+        # instead of a misleading "recovered".
+        self.paused_keys: set[str] = set()
         # Consecutive-failure count per _path_key(entity_id, fingerprint),
         # purely in-memory (not persisted across restarts, same as `.data`
         # - see README "A Home Assistant restart resets both sensors").
@@ -96,6 +112,17 @@ class AutomationMonitorCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
         trace-derived idx/id, or the "manual" sentinel - none of HA's own
         trigger id defaults contain "::")."""
         return f"{entity_id}::{fingerprint}"
+
+    @property
+    def paused_labels(self) -> list[str]:
+        """Names of the conditional labels whose automations are not
+        checked right now (condition unmet or still inside the grace
+        period) - the sensor's `paused_labels` attribute."""
+        return paused_label_names(
+            self.hass,
+            self._conditional_labels,
+            grace_minutes=self._condition_grace_minutes,
+        )
 
     @property
     def _excluded_labels(self) -> set[str]:
@@ -234,6 +261,39 @@ class AutomationMonitorCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
             self._remove_condition_listener = async_track_state_change_event(
                 self.hass, cond_entities, self._handle_condition_change
             )
+            # A restart/reload right after arriving home starts inside
+            # the grace period too - its end needs a refresh as well.
+            self._schedule_grace_refresh()
+
+    @callback
+    def _schedule_grace_refresh(self) -> None:
+        """Push one sensor update at the moment a pending grace period
+        ends (see conditions.grace_ends_at): nothing else happens at that
+        moment - no state change, no event - so without it the
+        `paused_labels` attribute would keep showing the label as paused
+        until the next unrelated update."""
+        if self._cancel_grace_refresh is not None:
+            self._cancel_grace_refresh()
+            self._cancel_grace_refresh = None
+        rules = self._conditional_labels
+        end = grace_ends_at(
+            rules,
+            condition_states(self.hass, rules),
+            dt_util.utcnow(),
+            self._condition_grace_minutes,
+        )
+        if end is None:
+            return
+
+        @callback
+        def _refresh(_now: datetime) -> None:
+            self._cancel_grace_refresh = None
+            self.async_set_updated_data(self.data)
+            self._schedule_grace_refresh()  # another label may still be in grace
+
+        self._cancel_grace_refresh = async_track_point_in_utc_time(
+            self.hass, _refresh, end
+        )
 
     @callback
     def async_unload(self) -> None:
@@ -243,6 +303,9 @@ class AutomationMonitorCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
         if self._remove_condition_listener is not None:
             self._remove_condition_listener()
             self._remove_condition_listener = None
+        if self._cancel_grace_refresh is not None:
+            self._cancel_grace_refresh()
+            self._cancel_grace_refresh = None
 
     @callback
     def _handle_condition_change(self, event: Event) -> None:
@@ -270,16 +333,18 @@ class AutomationMonitorCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any
             for entity_id in streak_ids - suppressed_ids
             if self._suppressed_by_conditions(entity_id)
         }
-        if not suppressed_ids:
-            return
-        prefixes = tuple(self._path_key(e, "") for e in suppressed_ids)
-        for key in [k for k in self._streaks if k.startswith(prefixes)]:
-            self._streaks.pop(key, None)
-        removed = [k for k in self.data if k.startswith(prefixes)]
-        for key in removed:
-            self.data.pop(key, None)
-        if removed:
-            self.async_set_updated_data(self.data)
+        if suppressed_ids:
+            prefixes = tuple(self._path_key(e, "") for e in suppressed_ids)
+            for key in [k for k in self._streaks if k.startswith(prefixes)]:
+                self._streaks.pop(key, None)
+            removed = [k for k in self.data if k.startswith(prefixes)]
+            for key in removed:
+                self.data.pop(key, None)
+            self.paused_keys.update(removed)
+        self._schedule_grace_refresh()
+        # Always pushed, even with nothing removed: `paused_labels` on
+        # the sensor has to follow the condition either way.
+        self.async_set_updated_data(self.data)
 
     @callback
     def _handle_automation_triggered(self, event: Event) -> None:

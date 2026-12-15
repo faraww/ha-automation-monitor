@@ -295,6 +295,21 @@ plus `condition_grace_minutes`.
 - Subscriptions to condition entities are set up once per config-entry
   setup; the set only changes via an options save, which reloads the
   entry anyway.
+- `paused_labels` sensor attribute: `conditions.paused_labels` (pure)
+  resolved to display names by `labels.paused_label_names`, computed
+  fresh on every state write. To keep it honest, both coordinators
+  always push an update on a real condition state change, and
+  `coordinator.py` schedules one extra update for the end of a pending
+  grace period (`conditions.grace_ends_at`, `async_track_point_in_utc_time`,
+  also scheduled at setup) - no event marks that moment otherwise.
+- Paused vs. resolved: entries dropped by the condition handling are
+  recorded in `AutomationMonitorCoordinator.paused_keys` /
+  `LinkedEntitiesCoordinator.paused_ids` (for the latter: anything
+  dropped from `.data` in a rebuild with `resumed_at` set). `__init__.py`'s
+  Logbook event firing reads and consumes them and sets
+  `reason: monitoring_paused` instead of `resolved`; a key that gets
+  re-flagged is discarded from the set, so a later genuine recovery is
+  never mislabeled.
 
 ## Repairs issues internals
 

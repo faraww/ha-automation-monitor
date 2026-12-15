@@ -109,3 +109,41 @@ def condition_entities(rules: Mapping[str, Mapping[str, Any]]) -> list[str]:
             if isinstance(rule, Mapping) and rule.get(RULE_ENTITY_ID)
         }
     )
+
+
+def paused_labels(
+    rules: Mapping[str, Mapping[str, Any]],
+    states: Mapping[str, tuple[str | None, datetime | None]],
+    now: datetime,
+    grace_minutes: float = 0,
+) -> list[str]:
+    """Every configured conditional label whose condition is currently
+    not met (incl. still inside the grace period), sorted - i.e. the
+    labels monitoring is paused for right now. Exposed as the sensors'
+    `paused_labels` attribute, so "0 failures" can be told apart from
+    "0 failures because half the house isn't being checked"."""
+    return sorted(suppressing_labels(rules, rules, states, now, grace_minutes))
+
+
+def grace_ends_at(
+    rules: Mapping[str, Mapping[str, Any]],
+    states: Mapping[str, tuple[str | None, datetime | None]],
+    now: datetime,
+    grace_minutes: float = 0,
+) -> datetime | None:
+    """Earliest future moment at which a label currently held back only
+    by the grace period becomes met - None if there is none. Lets the
+    caller schedule exactly one refresh for when monitoring resumes,
+    since no state change event marks that moment."""
+    if not grace_minutes:
+        return None
+    grace = timedelta(minutes=grace_minutes)
+    ends: list[datetime] = []
+    for rule in rules.values():
+        state, last_changed = states.get(rule.get(RULE_ENTITY_ID), (None, None))
+        allowed = set(parse_states(rule.get(RULE_STATES)))
+        if state in allowed and last_changed is not None:
+            end = last_changed + grace
+            if end > now:
+                ends.append(end)
+    return min(ends, default=None)

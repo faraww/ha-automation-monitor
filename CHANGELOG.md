@@ -2,6 +2,29 @@
 
 All notable changes to Automation Monitor are documented here.
 
+## [0.11.1] - 2026-12-15
+
+- Refined **Conditional monitoring**:
+  - New `paused_labels` attribute on both sensors: the names of the
+    conditional labels that aren't monitored right now (condition unmet,
+    or - for `sensor.failed_automations` - still inside the grace
+    period). Updates on every condition change and by itself when a
+    grace period ends. See README → Configuration → Conditional
+    monitoring.
+  - Fixed: a failure/unavailable entity cleared because its monitoring
+    got paused was written to the Logbook as "recovered"/"became
+    available again", although nothing was fixed. It now reads "no
+    longer monitored for now (conditional monitoring paused)", and the
+    `automation_monitor_failure_resolved`/
+    `automation_monitor_linked_entity_available` events carry a new
+    `reason` field (`resolved` or `monitoring_paused`).
+
+  Verified with an integration test against Home Assistant 2026.2.3
+  (pytest-homeassistant-custom-component): pausing clears the tracked
+  failure with `reason: monitoring_paused` on both sensors,
+  `paused_labels` follows the condition and the grace period, and a
+  genuine recovery afterwards still reports `reason: resolved`.
+
 ## [0.11.0] - 2026-12-03
 
 - New: **Conditional monitoring** (Configure → Conditional monitoring).

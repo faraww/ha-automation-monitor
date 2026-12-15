@@ -125,3 +125,45 @@ def test_condition_entities_distinct_and_sorted():
     rules["also_presence"] = {"entity_id": "binary_sensor.home", "states": ["on"]}
     rules["broken"] = {"entity_id": None, "states": ["on"]}
     assert condition_entities(rules) == ["binary_sensor.home", "sun.sun"]
+
+
+# --- paused_labels / grace_ends_at -------------------------------------------
+
+paused_labels = _conditions.paused_labels
+grace_ends_at = _conditions.grace_ends_at
+
+
+def test_paused_labels_lists_unmet_and_grace_labels_sorted():
+    states = {
+        "binary_sensor.home": ("off", LONG_AGO),
+        "sun.sun": ("above_horizon", NOW - timedelta(minutes=1)),
+    }
+    assert paused_labels(RULES, states, NOW) == ["presence"]
+    assert paused_labels(RULES, states, NOW, grace_minutes=5) == [
+        "daytime",
+        "presence",
+    ]
+
+
+def test_paused_labels_empty_when_all_met_or_fail_open():
+    assert paused_labels(RULES, {}, NOW) == []
+    assert paused_labels({}, {}, NOW) == []
+
+
+def test_grace_ends_at_earliest_pending_grace():
+    states = {
+        "binary_sensor.home": ("on", NOW - timedelta(minutes=1)),
+        "sun.sun": ("above_horizon", NOW - timedelta(minutes=3)),
+    }
+    assert grace_ends_at(RULES, states, NOW, grace_minutes=5) == NOW + timedelta(
+        minutes=2
+    )
+
+
+def test_grace_ends_at_none_without_pending_grace():
+    states = {
+        "binary_sensor.home": ("off", NOW - timedelta(minutes=1)),
+        "sun.sun": ("above_horizon", LONG_AGO),
+    }
+    assert grace_ends_at(RULES, states, NOW, grace_minutes=5) is None
+    assert grace_ends_at(RULES, states, NOW, grace_minutes=0) is None
